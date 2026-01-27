@@ -1,0 +1,86 @@
+START
+│
+├─> Initialize Configuration
+│     ├─ DESTINATION_ROOT = root folder for all organized files
+│     ├─ SUPPORTED_EXTS = allowed file types (wav, mp3, flac, txt)
+│     ├─ DATE_GAP_DAYS = maximum gap (2 days) to merge deployments
+│     └─ MAX_COPY_RETRIES = number of attempts for network errors
+│
+├─> DETECT SD CARDS (find_sd_cards)
+│     ├─ Loop through all drives
+│     ├─ If drive is removable → add to list
+│     └─ Return list of SD card paths
+│
+├─> IF no SD cards detected
+│     └─ Print "No SD cards detected" → EXIT
+│
+├─> FOR each SD card detected
+│     │
+│     ├─ Check if drive is ready (is_drive_ready)
+│     │     ├─ Try listing contents
+│     │     └─ IF inaccessible → print warning → skip SD card
+│     │
+│     ├─ SCAN FILES
+│     │     ├─ Collect all supported files (sound + TXT)
+│     │     ├─ Separate into:
+│     │     │     ├─ sound_files
+│     │     │     └─ txt_files
+│     │     └─ IF no sound files → print warning → skip SD card
+│     │
+│     ├─ PARSE METADATA (parse_sound_filename)
+│     │     ├─ Extract job number (pad to 5 digits)
+│     │     ├─ Extract unit number (pad to 2 digits)
+│     │     └─ Extract recording date
+│     │
+│     ├─ SORT sound_files BY recording date
+│     ├─ Determine first recording date for deployment
+│     │
+│     ├─ BUILD FOLDER HIERARCHY
+│     │     ├─ Year folder (e.g., 2025)
+│     │     ├─ Job folder (partial match allowed, e.g., "13345 - Surrey")
+│     │     └─ Statics folder inside Job folder
+│     │
+│     ├─ DETERMINE DEPLOYMENT FOLDER
+│     │     ├─ Scan existing folders in Statics
+│     │     ├─ IF existing folder with earliest date within DATE_GAP_DAYS → use it
+│     │     └─ ELSE → create new folder with next sequential index
+│     │
+│     ├─ CREATE UNIT FOLDER inside Deployment
+│     │     └─ Name = "UXX - Unit XX"
+│     │
+│     ├─ COPY FILES WITH PROGRESS BAR (safe_copy)
+│     │     ├─ Loop through all sound_files + txt_files
+│     │     ├─ IF file already exists → skip
+│     │     ├─ ELSE → copy file
+│     │     ├─ IF copy fails (network error) → retry up to MAX_COPY_RETRIES
+│     │     └─ Print warnings if fails after retries
+│     │
+│     ├─ UPDATE DEPLOYMENT FOLDER NAME
+│     │     ├─ Scan all files in deployment folder
+│     │     ├─ Determine earliest date across all SD cards for that deployment
+│     │     ├─ Rename folder to include earliest date (keep index)
+│     │     └─ IF rename fails due to permissions → print warning
+│     │
+│     └─ PRINT REMINDER for Unit and Deployment folder
+│
+├─> ALL SD CARDS ORGANIZED
+│     └─ Print "All SD cards processed successfully"
+│
+└─> SD CARD DELETION (optional)
+      │
+      ├─ Detect SD cards again (find_sd_cards)
+      ├─ IF no SD cards → print warning → EXIT
+      │
+      ├─ FOR each SD card
+      │     ├─ Check if drive ready (is_drive_ready)
+      │     ├─ IF ready → prompt user "DELETE all data? (Y/N)"
+      │     │     ├─ Y → delete_sd_card
+      │     │     │     ├─ List all items
+      │     │     │     ├─ Loop through each item:
+      │     │     │     │     ├─ IF directory → shutil.rmtree()
+      │     │     │     │     └─ ELSE → unlink()
+      │     │     │     └─ Use tqdm for progress bar
+      │     │     └─ N → skip SD card
+      │     └─ IF not ready → print warning → skip SD card
+      │
+      └─ Print "Finished processing all SD cards for deletion"
