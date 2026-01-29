@@ -1,0 +1,334 @@
+"""
+SD Card Sound File Organizer - Robust, Pylint-Clean Version
+- Detects multiple SD cards (Windows fallback via GetDriveTypeW)
+- Handles units spanning multiple SD cards
+- Groups files by job+unit
+- Dynamic deployment folder naming based on earliest date (per deployment)
+- Skips duplicate files by name within the target folder
+- Supports TXT summaries with best-effort routing (or _Unassigned)
+- Emojis and progress bars for user feedback
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import time
+import shutil
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple, DefaultDict
+from collections import defaultdict
+
+import psutil
+from tqdm import tqdm
+
+# === CONFIGURATION ===
+DESTINATION_ROOT = Path("B:\\")  # Change to your destination root
+SUPPORTED_EXTS = (".wav", ".mp3", ".flac", ".txt")
+DATE_GAP_DAYS = 2  # Max gap between deployments in days
+
+# Regex for filenames like: 8416U2_20251020_000215.wav or 08416U02_20251020_000215.wav
+FILENAME_RE = re.compile(
+    r"""
+    ^(?P<job>\d{4,5})
+    U(?P<unit>\d{1,2})
+    _
+    (?P<date>\d{8})
+    _
+    (?P<time>\d{6})
+    (?:\.[A-Za-z0-9]+)?$
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class FileMeta:
+    job: str        # 5 digits, zero-padded
+    unit: str       # U## (2 digits)
+    date: datetime  # date parsed from filename
+
+
+# === HELPERS ===
+
+def find_sd_cards() -> List[Path]:
+    """
+    Detect all removable drives (SD cards) and return list of Paths.
+    Uses psutil, and on Windows falls back to GetDriveTypeW for reliability.
+    """
+    sd_cards: List[Path] = []
+
+    # First try psutil detection
+    try:
+        for part in psutil.disk_partitions(all=False):
+            opts = (part.opts or "").lower()
+            if "removable" in opts:
+                sd_cards.append(Path(part.mountpoint))
+    except Exception:  # noqa: BLE001
+        pass
+
+    if sd_cards:
+        return sd_cards
+
+    # Windows fallback: GetDriveTypeW
+    if os.name == "nt":
+        try:
+            import ctypes  # noqa: PLC0415
+            # type: ignore[attr-defined]
+            GetDriveTypeW = ctypes.windll.kernel32.GetDriveTypeW
+            DRIVE_REMOVABLE = 2
+
+            # Check A: to Z:
+            for letter in map(chr, range(ord("A"), ord("Z") + 1)):
+                root = f"{letter}:\\"
+                if Path(root).exists():
+                    drive_type = GetDriveTypeW(ctypes.c_wchar_p(root))
+                    if drive_type == DRIVE_REMOVABLE:
+                        sd_cards.append(Path(root))
+        except Exception:  # noqa: BLE001
+            pass
+
+    return sd_cards
+
+
+def try_parse_filename(filename: str) -> Optional[FileMeta]:
+    """
+    Extract metadata from sound (or txt) filename e.g. '8416U2_20251020_000215.wav'.
+    Normalizes job to 5 digits and unit to 2 digits (U##).
+    Returns None if parsing fails.
+    """
+    base = Path(filename).stem  # ignore extension for matching
+    m = FILENAME_RE.match(base)
+    if not m:
+        return None
+
+    job_raw = m.group("job")
+    unit_raw = m.group("unit")
+    date_str = m.group("date")
+
+    try:
+        job = job_raw.zfill(5)  # normalize to 5 digits
+        unit = f"U{int(unit_raw):02d}"  # normalize to 'U##'
+        date = datetime.strptime(date_str, "%Y%m%d")
+    except ValueError:
+        return None
+
+    return FileMeta(job=job, unit=unit, date=date)
+
+
+def get_folder_name(index: int, date: datetime) -> str:
+    """Return folder name like '01-October 20.10.25'."""
+    formatted_date = date.strftime("%d.%m.%y")
+    month_name = date.strftime("%B")
+    return f"{index:02d}-{month_name} {formatted_date}"
+
+
+def safe_copy(src: Path, dest: Path, retries: int = 3) -> bool:
+    """Copy a file safely, retrying in case of transient errors."""
+    for attempt in range(1, retries + 1):
+        try:
+            shutil.copy2(src, dest)
+            return True
+        except (OSError, PermissionError) as exc:
+            print(f"⚠️ Attempt {attempt} failed copying {src.name}: {exc}")
+            time.sleep(1)
+    print(f"❌ Failed to copy {src.name} after {retries} attempts.")
+    return False
+
+
+def iter_files(root: Path, exts: Iterable[str]) -> Iterable[Path]:
+    """Yield files under root with matching extensions (case-insensitive)."""
+    extset = {e.lower() for e in exts}
+    for fpath in root.rglob("*"):
+        if fpath.is_file() and fpath.suffix.lower() in extset:
+            yield fpath
+
+
+def find_or_create_deployment_folder(statics_folder: Path, anchor_date: datetime) -> Path:
+    """
+    Determine if a deployment folder exists within DATE_GAP_DAYS of anchor_date.
+    If so, return it; otherwise create a new one with the next index.
+    """
+    existing_folders = [f for f in statics_folder.iterdir() if f.is_dir()]
+    # Try to parse date component from "##-Month dd.mm.yy"
+
+    def parse_folder_date(folder_name: str) -> Optional[datetime]:
+        try:
+            # Take everything after the last space: 'dd.mm.yy'
+            date_token = folder_name.rsplit(" ", maxsplit=1)[-1]
+            return datetime.strptime(date_token, "%d.%m.%y")
+        except Exception:  # noqa: BLE001
+            return None
+
+    for folder in existing_folders:
+        fdate = parse_folder_date(folder.name)
+        if fdate is None:
+            continue
+        if abs((anchor_date - fdate).days) <= DATE_GAP_DAYS:
+            return folder
+
+    # Create new
+    next_index = len(existing_folders) + 1
+    new_folder = statics_folder / get_folder_name(next_index, anchor_date)
+    new_folder.mkdir(parents=True, exist_ok=True)
+    return new_folder
+
+
+def ensure_job_and_statics(destination_root: Path, job: str, year: int) -> Tuple[Path, Path]:
+    """
+    Ensure the year, job, and statics folders exist; return (job_folder, statics_folder).
+    If a job folder exists with a suffix (e.g., "84160 - Site A"), pick that.
+    """
+    year_folder = destination_root / str(year)
+    year_folder.mkdir(parents=True, exist_ok=True)
+
+    candidates = list(year_folder.glob(f"{job}*"))
+    job_folder = candidates[0] if candidates else year_folder / job
+    job_folder.mkdir(parents=True, exist_ok=True)
+
+    statics_folder = job_folder / "Statics"
+    statics_folder.mkdir(parents=True, exist_ok=True)
+    return job_folder, statics_folder
+
+
+def rename_deployment_folder_if_needed(deployment_folder: Path, earliest_date: datetime) -> None:
+    """
+    Rename the deployment folder to reflect the earliest date while preserving the index.
+    """
+    try:
+        name = deployment_folder.name
+        index_str = name.split("-", maxsplit=1)[0]
+        index = int(index_str)
+    except Exception:  # noqa: BLE001
+        # If the name doesn't fit expected pattern, don't rename
+        return
+
+    desired_name = get_folder_name(index, earliest_date)
+    if desired_name != deployment_folder.name:
+        new_path = deployment_folder.parent / desired_name
+        try:
+            deployment_folder.rename(new_path)
+            print(f"✏️ Renamed deployment folder to '{desired_name}'")
+        except PermissionError:
+            print(f"⚠️ Cannot rename {deployment_folder}, permission denied.")
+
+
+def process_sd_card(sd_path: Path, destination_root: Path) -> None:
+    """Process all files on a single SD card, grouped by job and unit."""
+    print(f"\n🔍 Scanning SD card: {sd_path}")
+
+    all_files = list(iter_files(sd_path, SUPPORTED_EXTS))
+    if not all_files:
+        print(f"⚠️ No supported files found on {sd_path}")
+        return
+
+    # Group files by (job, unit), while collecting txt files (attempt parse)
+    grouped_sounds: DefaultDict[Tuple[str, str],
+                                List[Tuple[Path, FileMeta]]] = defaultdict(list)
+    grouped_txt: DefaultDict[Tuple[str, str],
+                             List[Tuple[Path, Optional[FileMeta]]]] = defaultdict(list)
+    unassigned_txt: List[Path] = []
+
+    for fpath in all_files:
+        meta = try_parse_filename(fpath.name)
+        if fpath.suffix.lower() == ".txt":
+            if meta:
+                grouped_txt[(meta.job, meta.unit)].append((fpath, meta))
+            else:
+                unassigned_txt.append(fpath)
+        else:
+            if meta:
+                grouped_sounds[(meta.job, meta.unit)].append((fpath, meta))
+
+    if not grouped_sounds:
+        print(f"⚠️ No valid sound files found on {sd_path}")
+        # Still copy unassigned TXT? We skip to avoid orphan folders.
+        return
+
+    # For each (job, unit), determine deployment folder using earliest date
+    for (job, unit), files in grouped_sounds.items():
+        files.sort(key=lambda x: x[1].date)
+        first_date = files[0][1].date
+        year = first_date.year
+
+        job_folder, statics_folder = ensure_job_and_statics(
+            destination_root, job, year)
+        deployment_folder = find_or_create_deployment_folder(
+            statics_folder, first_date)
+
+        unit_num = unit.replace("U", "")
+        unit_folder = deployment_folder / f"{unit} - Unit {unit_num}"
+        unit_folder.mkdir(parents=True, exist_ok=True)
+
+        print(
+            f"🔔 Reminder: Organizing Unit {unit_num} (Job {job}) from SD '{sd_path.name}' "
+            f"into '{unit_folder}'"
+        )
+
+        # Copy sound files
+        to_copy_sounds = [p for (p, _m) in files]
+        for file_path in tqdm(to_copy_sounds, desc=f"[{job} {unit}] Copying audio", unit="file"):
+            dest_file = unit_folder / file_path.name
+            if dest_file.exists():
+                tqdm.write(f"⚠️ Skipping {file_path.name}, already exists.")
+                continue
+            safe_copy(file_path, dest_file)
+
+        # Copy TXT files for this (job, unit)
+        txt_pairs = grouped_txt.get((job, unit), [])
+        to_copy_txt = [p for (p, _m) in txt_pairs]
+        for file_path in tqdm(to_copy_txt, desc=f"[{job} {unit}] Copying TXT", unit="file"):
+            dest_file = unit_folder / file_path.name
+            if dest_file.exists():
+                tqdm.write(f"⚠️ Skipping {file_path.name}, already exists.")
+                continue
+            safe_copy(file_path, dest_file)
+
+        # Place unassigned TXT (if any) into a shared folder once per deployment
+        if unassigned_txt:
+            unassigned_folder = deployment_folder / "_Unassigned"
+            unassigned_folder.mkdir(parents=True, exist_ok=True)
+            for file_path in tqdm(unassigned_txt, desc=f"[{job} {unit}] Unassigned TXT", unit="file"):
+                dest_file = unassigned_folder / file_path.name
+                if dest_file.exists():
+                    tqdm.write(
+                        f"⚠️ Skipping {file_path.name}, already exists.")
+                    continue
+                safe_copy(file_path, dest_file)
+
+        # After copies, ensure deployment folder name reflects earliest date across this unit’s files
+        earliest_date = min(m.date for (_p, m) in files)
+        rename_deployment_folder_if_needed(deployment_folder, earliest_date)
+
+    print(f"✅ Finished SD card: {sd_path.name}")
+
+
+def main() -> None:
+    """Main workflow."""
+    print(f"🔎 Destination root: {DESTINATION_ROOT.resolve()}")
+    print("🔎 Detecting SD cards...")
+    sd_cards = find_sd_cards()
+    if not sd_cards:
+        print("❌ No SD cards detected. Please insert and try again.")
+        return
+
+    print(f"💽 Detected {len(sd_cards)} SD card(s):")
+    for sd in sd_cards:
+        print(f"   • {sd}")
+
+    for sd_card in sd_cards:
+        process_sd_card(sd_card, DESTINATION_ROOT)
+
+    print("\n🎉 All SD cards processed successfully!")
+    print(f"Destination root: {DESTINATION_ROOT.resolve()}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n🛑 Interrupted by user.")
+        sys.exit(1)
