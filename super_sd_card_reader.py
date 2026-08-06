@@ -89,16 +89,12 @@ def parse_sound_filename(filename: str) -> dict | None:
     """
     stem = Path(filename).stem  # Strip the file extension before parsing
     try:
-        # Extract and zero-pad the job number to ensure consistent 5-digit format
-        job = stem[:5].zfill(5)
-
-        # Extract the unit portion (e.g. 'U2' or 'U12') and normalise to 'UXX'
-        # We strip the leading 'U', zero-pad the numeric part, then reattach 'U'
-        raw_unit = stem[5:8].upper()          # e.g. 'U2_' or 'U12'
-        # strip 'U' and any trailing chars
-        unit_digits = raw_unit.removeprefix("U").rstrip("_")  # '7' or '12'
-        unit = f"U{unit_digits.zfill(2)}"     # e.g. 'U02' or 'U12'
-
+        # Anchor on 'U' to correctly handle job numbers shorter than 5 digits
+        u_index = stem.upper().index("U")
+        job = stem[:u_index].zfill(5)                        # e.g. '8028' → '08028'
+        raw_unit = stem[u_index:u_index + 3].upper()         # e.g. 'U25' or 'U7_'
+        unit_digits = raw_unit.removeprefix("U").rstrip("_") # e.g. '25' or '7'
+        unit = f"U{unit_digits.zfill(2)}"                    # e.g. 'U25' or 'U07'
         # Split on underscores to isolate the date segment
         parts = stem.split("_")
         if len(parts) < 3:
