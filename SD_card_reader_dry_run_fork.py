@@ -11,7 +11,7 @@ from filenames, and copies files into a structured destination folder hierarchy:
                 └── Statics/
                     └── <NN-Month DD.MM.YY>/   ← deployment folder
                         └── <UX - Unit X>/
-                            └── <soundfiles...>
+                            └── <soundfiles...> test change
 
 Workflow:
   1. SCAN  — read-only pass across every connected SD card. Parses filenames,
