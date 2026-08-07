@@ -1,5 +1,5 @@
 # Super-SD-Card-Reader
-Multi SD card reader used to automate the upload and saving of sound files in a consistent way across all projects.
+Multi SD card reader used to automate the upload and saving of sound files in a consistent way across all projects. Then using outputs from this process produce a dashboard that tracks data upload and processing in a clear and concise way. Eventually package into a UI for people throughout the company to utilise. 
 
 **What the project does**
 The project aims to use a script to run a multi SD card reader to upload tens of thousands of sound files in a logical and consistent way across ~50+ projects. 
@@ -12,6 +12,8 @@ The script will use the metadata from the sound files to find the project number
 4 - Have built in fail safes (skip inaccessible files, retry uploads if network drops)
 5 - Display useful info like a progress bar for uploads.
 6 - Secondary script to delete the data off of the sd cards once the data is uploaded. QA needed and manual confirmation required to ensure upload is complete!
+7 - Produce a dry run before running showing where everything will be filed and any anomalies that are present
+8 - log anomalies and log uploads for dashboard 
 
 The final file path will be 
 Specific drive (e.g sound files drive) > year (e.g. 2026) > project number (e.g. 13334) > Survey type (e.g. 'Static detector') > Deployment number and date (e.g. 01 - January 13.01.26) > U11 - Unit 11 > .wav and .txt files
