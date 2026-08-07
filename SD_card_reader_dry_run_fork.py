@@ -11,7 +11,7 @@ from filenames, and copies files into a structured destination folder hierarchy:
                 └── Statics/
                     └── <NN-Month DD.MM.YY>/   ← deployment folder
                         └── <UX - Unit X>/
-                            └── <soundfiles...> test change
+                            └── <soundfiles...>
 
 Workflow:
   1. SCAN  — read-only pass across every connected SD card. Parses filenames,
@@ -35,6 +35,7 @@ import json
 from pathlib import Path
 from datetime import datetime, timedelta
 from collections import defaultdict
+from itertools import combinations
 import time
 from tqdm import tqdm
 import psutil
@@ -104,6 +105,7 @@ class Anomaly:
         self.filename = filename
 
     def to_dict(self) -> dict:
+        """Return this anomaly as a plain dict, ready for JSON serialisation."""
         d = {
             "timestamp": datetime.now().isoformat(timespec="seconds"),
             "severity": self.severity,
@@ -176,7 +178,8 @@ def parse_sound_filename(filename: str) -> tuple[dict | None, str | None]:
         return None, f"Expected at least 3 underscore-separated parts, got {len(parts)}"
 
     try:
-        timestamp = datetime.strptime(f"{parts[1]}_{parts[2]}", "%Y%m%d_%H%M%S")
+        timestamp = datetime.strptime(
+            f"{parts[1]}_{parts[2]}", "%Y%m%d_%H%M%S")
     except ValueError as exc:
         return None, f"Could not parse date/time: {exc}"
 
@@ -223,7 +226,8 @@ def compute_night_stats(timestamps: list[datetime]) -> dict:
     first_night, last_night = nights[0], nights[-1]
     nights_deployed = (last_night - first_night).days + 1
     nights_recorded = len(nights)
-    full_span = {first_night + timedelta(days=i) for i in range(nights_deployed)}
+    full_span = {first_night + timedelta(days=i)
+                 for i in range(nights_deployed)}
     missing_nights = sorted(full_span - set(nights))
     return {
         "first_night": first_night,
@@ -252,7 +256,7 @@ def parse_folder_date(folder_name: str) -> datetime | None:
 
 
 def preview_deployment_folder(statics_folder: Path, first_date: datetime,
-                               planned_registry: dict[Path, list[str]]) -> tuple[str, bool]:
+                              planned_registry: dict[Path, list[str]]) -> tuple[str, bool]:
     """
     Read-only lookup: resolve which deployment folder a given date WOULD land
     in, considering both folders that already exist on disk and folders
@@ -293,7 +297,8 @@ def reconcile_new_deployment_folder_names(unit_plans: list[dict]) -> None:
     groups: dict[tuple[Path, str], list[dict]] = defaultdict(list)
     for plan in unit_plans:
         if not plan["folder_exists"]:
-            groups[(plan["statics_folder"], plan["deployment_folder_name"])].append(plan)
+            groups[(plan["statics_folder"],
+                    plan["deployment_folder_name"])].append(plan)
 
     for (statics_folder, folder_name), plans in groups.items():
         true_earliest = min(p["date_range"][0] for p in plans)
@@ -304,14 +309,16 @@ def reconcile_new_deployment_folder_names(unit_plans: list[dict]) -> None:
         for p in plans:
             p["deployment_folder_name"] = correct_name
             unit_num = p["unit"].removeprefix("U")
-            p["unit_folder"] = statics_folder / correct_name / f"{p['unit']} - Unit {unit_num}"
+            p["unit_folder"] = statics_folder / \
+                correct_name / f"{p['unit']} - Unit {unit_num}"
 
 
 def resolve_job_folder(destination_root: Path, year: int, job: str) -> tuple[Path, Path, bool]:
     """Find an existing job folder (glob, to allow descriptive suffixes) or
     resolve where a new one would go. Returns (year_folder, job_folder, exists)."""
     year_folder = destination_root / str(year)
-    candidates = list(year_folder.glob(f"{job}*")) if year_folder.exists() else []
+    candidates = list(year_folder.glob(
+        f"{job}*")) if year_folder.exists() else []
     if candidates:
         return year_folder, candidates[0], True
     return year_folder, year_folder / job, False
@@ -320,6 +327,8 @@ def resolve_job_folder(destination_root: Path, year: int, job: str) -> tuple[Pat
 # ── COPY + VERIFICATION ────────────────────────────────────────────────────────
 
 def file_checksum(path: Path, chunk_size: int = 65536) -> str:
+    """Return the SHA-256 hex digest of a file's full contents, read in chunks
+    so large audio files don't need to be loaded into memory all at once."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(chunk_size), b""):
@@ -339,7 +348,7 @@ def verify_copy(src: Path, dest: Path, full_hash: bool = False) -> bool:
 
 
 def safe_copy_and_verify(src: Path, dest: Path, retries: int = 5,
-                          full_hash: bool = False) -> tuple[bool, str]:
+                         full_hash: bool = False) -> tuple[bool, str]:
     """Copy src → dest, verifying and retrying on failure. Returns (success, error_message)."""
     last_error = ""
     for attempt in range(1, retries + 1):
@@ -347,7 +356,8 @@ def safe_copy_and_verify(src: Path, dest: Path, retries: int = 5,
             shutil.copy2(src, dest)
         except (OSError, PermissionError) as exc:
             last_error = str(exc)
-            tqdm.write(f"    ⚠️  Attempt {attempt}/{retries} failed for '{src.name}': {exc}")
+            tqdm.write(
+                f"    ⚠️  Attempt {attempt}/{retries} failed for '{src.name}': {exc}")
             time.sleep(5)
             continue
 
@@ -355,7 +365,10 @@ def safe_copy_and_verify(src: Path, dest: Path, retries: int = 5,
             return True, ""
 
         last_error = "copy did not verify against source (size mismatch)"
-        tqdm.write(f"    ⚠️  Verification failed for '{src.name}' (attempt {attempt}/{retries}) - retrying")
+        tqdm.write(
+            f"    ⚠️  Verification failed for '{src.name}' "
+            f"(attempt {attempt}/{retries}) - retrying"
+        )
         time.sleep(2)
 
     return False, last_error
@@ -380,7 +393,8 @@ def scan_sd_card(sd_path: Path) -> tuple[dict, list[Anomaly]]:
     filenames, and flags per-file anomalies. Does not touch the destination.
     """
     anomalies: list[Anomaly] = []
-    report = {"sound_files": [], "txt_files": [], "other_ext_counts": {}, "empty": False}
+    report = {"sound_files": [], "txt_files": [],
+              "other_ext_counts": {}, "empty": False}
 
     all_files = [
         f for f in sd_path.rglob("*")
@@ -388,7 +402,9 @@ def scan_sd_card(sd_path: Path) -> tuple[dict, list[Anomaly]]:
     ]
     if not all_files:
         report["empty"] = True
-        anomalies.append(Anomaly("WARNING", "empty_card", "No files found on card", card=str(sd_path)))
+        anomalies.append(Anomaly(
+            "WARNING", "empty_card", "No files found on card", card=str(sd_path),
+        ))
         return report, anomalies
 
     for f in tqdm(all_files, desc=f"  Scanning {sd_path.name}", unit="file"):
@@ -417,7 +433,8 @@ def scan_sd_card(sd_path: Path) -> tuple[dict, list[Anomaly]]:
             report["txt_files"].append(f)
 
         else:
-            report["other_ext_counts"][ext] = report["other_ext_counts"].get(ext, 0) + 1
+            report["other_ext_counts"][ext] = report["other_ext_counts"].get(
+                ext, 0) + 1
 
     for ext, count in report["other_ext_counts"].items():
         anomalies.append(Anomaly(
@@ -430,6 +447,8 @@ def scan_sd_card(sd_path: Path) -> tuple[dict, list[Anomaly]]:
 
 
 def group_by_unit(sound_files: list[tuple[Path, dict]]) -> dict[tuple[str, str], list]:
+    """Group parsed sound files by (job, unit), so each unit's files can be
+    planned and filed independently even if several units share one card."""
     groups: dict[tuple[str, str], list] = defaultdict(list)
     for path, meta in sound_files:
         groups[(meta["job"], meta["unit"])].append((path, meta))
@@ -437,27 +456,34 @@ def group_by_unit(sound_files: list[tuple[Path, dict]]) -> dict[tuple[str, str],
 
 
 def build_unit_plan(card_label: str, job: str, unit: str, files: list,
-                     destination_root: Path, planned_registry: dict) -> dict:
+                    destination_root: Path, planned_registry: dict) -> dict:
     """Resolve, read-only, exactly where this unit's files would be filed."""
     files_sorted = sorted(files, key=lambda item: item[1]["timestamp"])
     first_date = files_sorted[0][1]["date"]
     last_date = files_sorted[-1][1]["date"]
     year = first_date.year
 
-    year_folder, job_folder, _job_exists = resolve_job_folder(destination_root, year, job)
+    _year_folder, job_folder, job_exists = resolve_job_folder(
+        destination_root, year, job
+    )
     nbw_folder = job_folder / "NBW"
     statics_folder = nbw_folder / "Statics"
 
-    folder_name, folder_exists = preview_deployment_folder(statics_folder, first_date, planned_registry)
+    folder_name, folder_exists = preview_deployment_folder(
+        statics_folder, first_date, planned_registry
+    )
     unit_num = unit.removeprefix("U")
     unit_folder = statics_folder / folder_name / f"{unit} - Unit {unit_num}"
 
-    night_stats = compute_night_stats([meta["timestamp"] for _, meta in files_sorted])
+    night_stats = compute_night_stats(
+        [meta["timestamp"] for _, meta in files_sorted])
 
     return {
         "card": card_label,
         "job": job,
         "unit": unit,
+        "job_folder": job_folder,
+        "job_exists": job_exists,
         "statics_folder": statics_folder,
         "deployment_folder_name": folder_name,
         "folder_exists": folder_exists,
@@ -492,24 +518,24 @@ def detect_cross_card_conflicts(unit_plans: list[dict]) -> list[Anomaly]:
         by_key[(plan["job"], plan["unit"])].append(plan)
 
     for (job, unit), plans in by_key.items():
-        for i in range(len(plans)):
-            for j in range(i + 1, len(plans)):
-                a, b = plans[i], plans[j]
-                if a["card"] == b["card"]:
-                    continue
-                a_start, a_end = a["date_range"]
-                b_start, b_end = b["date_range"]
-                if a_start <= b_end and b_start <= a_end:
-                    anomalies.append(Anomaly(
-                        "WARNING", "cross_card_conflict",
-                        f"Cards '{a['card']}' and '{b['card']}' both resolve to "
-                        f"job {job} unit {unit} with overlapping dates - check card labelling",
-                        unit=unit,
-                    ))
+        for a, b in combinations(plans, 2):
+            if a["card"] == b["card"]:
+                continue
+            a_start, a_end = a["date_range"]
+            b_start, b_end = b["date_range"]
+            if a_start <= b_end and b_start <= a_end:
+                anomalies.append(Anomaly(
+                    "WARNING", "cross_card_conflict",
+                    f"Cards '{a['card']}' and '{b['card']}' both resolve to "
+                    f"job {job} unit {unit} with overlapping dates - check card labelling",
+                    unit=unit,
+                ))
     return anomalies
 
 
-def scan_all_cards(sd_cards: list[Path], destination_root: Path) -> tuple[list[dict], list[dict], list[Anomaly]]:
+def scan_all_cards(
+    sd_cards: list[Path], destination_root: Path
+) -> tuple[list[dict], list[dict], list[Anomaly]]:
     """
     Full read-only scan across every connected card.
     Returns (card_summaries, unit_plans, anomalies).
@@ -524,7 +550,9 @@ def scan_all_cards(sd_cards: list[Path], destination_root: Path) -> tuple[list[d
         anomalies.extend(card_anomalies)
 
         if report["empty"]:
-            card_summaries.append({"card": str(sd_path), "empty": True, "unit_plans": [], "txt_files": 0})
+            card_summaries.append({
+                "card": str(sd_path), "empty": True, "unit_plans": [], "txt_files": 0,
+            })
             continue
 
         groups = group_by_unit(report["sound_files"])
@@ -537,11 +565,15 @@ def scan_all_cards(sd_cards: list[Path], destination_root: Path) -> tuple[list[d
 
         card_unit_plans = []
         # txt summary files are assumed to belong to the card's dominant unit
-        dominant_unit = max(groups, key=lambda k: len(groups[k])) if groups else None
+        dominant_unit = max(groups.items(), key=lambda item: len(item[1]))[
+            0] if groups else None
 
         for (job, unit), files in groups.items():
-            plan = build_unit_plan(str(sd_path), job, unit, files, destination_root, planned_registry)
-            plan["txt_files"] = list(report["txt_files"]) if (job, unit) == dominant_unit else []
+            plan = build_unit_plan(
+                str(sd_path), job, unit, files, destination_root, planned_registry
+            )
+            plan["txt_files"] = list(report["txt_files"]) if (
+                job, unit) == dominant_unit else []
             card_unit_plans.append(plan)
             unit_plans.append(plan)
 
@@ -553,6 +585,19 @@ def scan_all_cards(sd_cards: list[Path], destination_root: Path) -> tuple[list[d
     reconcile_new_deployment_folder_names(unit_plans)
     for plan in unit_plans:
         resolve_copy_list(plan)
+
+    # Flag once per distinct job, even if several units on different cards
+    # share the same new job - avoids a duplicate note per unit.
+    seen_new_jobs = set()
+    for plan in unit_plans:
+        if not plan["job_exists"] and plan["job"] not in seen_new_jobs:
+            seen_new_jobs.add(plan["job"])
+            anomalies.append(Anomaly(
+                "INFO", "new_job_folder",
+                f"No existing folder found for job {plan['job']} - a new job folder "
+                f"will be created. Confirm this is a new job, not a mistyped job number.",
+                unit=plan["unit"],
+            ))
 
     for plan in unit_plans:
         for path, meta in find_timestamp_outliers(plan["_files_sorted"]):
@@ -570,7 +615,8 @@ def scan_all_cards(sd_cards: list[Path], destination_root: Path) -> tuple[list[d
                 card=plan["card"], unit=plan["unit"],
             ))
         if plan["missing_nights"]:
-            missing_str = ", ".join(d.strftime("%d/%m") for d in plan["missing_nights"])
+            missing_str = ", ".join(d.strftime("%d/%m")
+                                    for d in plan["missing_nights"])
             anomalies.append(Anomaly(
                 "INFO", "missing_nights",
                 f"{len(plan['missing_nights'])} night(s) with no recordings: {missing_str}",
@@ -585,6 +631,8 @@ def scan_all_cards(sd_cards: list[Path], destination_root: Path) -> tuple[list[d
 # ── SUMMARY DISPLAY ─────────────────────────────────────────────────────────────
 
 def print_summary(card_summaries: list[dict], anomalies: list[Anomaly]) -> None:
+    """Print the aggregated dry-run report: per-unit file counts, date
+    ranges, nights deployed/recorded, and a full anomaly breakdown."""
     print("\n" + "=" * 64)
     print("DRY RUN SUMMARY")
     print("=" * 64)
@@ -597,12 +645,16 @@ def print_summary(card_summaries: list[dict], anomalies: list[Anomaly]) -> None:
             continue
 
         card_file_count = sum(p["file_count"] for p in card["unit_plans"])
-        print(f"\nSD Card: {card['card']} — {card_file_count} file(s) detected")
+        print(
+            f"\nSD Card: {card['card']} — {card_file_count} file(s) detected")
 
         for plan in card["unit_plans"]:
             dest_rel = f"{plan['statics_folder']}/{plan['deployment_folder_name']}/" \
-                       f"{plan['unit_folder'].name}"
+                f"{plan['unit_folder'].name}"
             print(f"\n  → {dest_rel}")
+            if not plan["job_exists"]:
+                print(f"      🆕 New job folder — no existing folder found for job {plan['job']}. "
+                      f"Confirm this isn't a mistyped job number.")
 
             copy_n, filed_n = len(plan["to_copy"]), plan["already_filed"]
             total_files += plan["file_count"]
@@ -613,7 +665,8 @@ def print_summary(card_summaries: list[dict], anomalies: list[Anomaly]) -> None:
             print(f"      {copy_n} file(s) → will be copied{already_note}")
 
             d0, d1 = plan["date_range"]
-            print(f"      Date range: {d0.strftime('%d/%m/%Y')} to {d1.strftime('%d/%m/%Y')}")
+            print(
+                f"      Date range: {d0.strftime('%d/%m/%Y')} to {d1.strftime('%d/%m/%Y')}")
 
             gap_note = ""
             if plan["nights_recorded"] < plan["nights_deployed"]:
@@ -626,7 +679,7 @@ def print_summary(card_summaries: list[dict], anomalies: list[Anomaly]) -> None:
                   f"Nights recorded: {plan['nights_recorded']}{gap_note}{length_note}")
 
         other_anomalies = [a for a in anomalies
-                            if a.card == card["card"] and a.category == "unexpected_file_type"]
+                           if a.card == card["card"] and a.category == "unexpected_file_type"]
         for a in other_anomalies:
             print(f"\n  ⚠ {a.detail}")
 
@@ -639,14 +692,16 @@ def print_summary(card_summaries: list[dict], anomalies: list[Anomaly]) -> None:
 
     warnings = [a for a in anomalies if a.severity == "WARNING"]
     infos = [a for a in anomalies if a.severity == "INFO"]
-    print(f"  Anomalies: {len(anomalies)} ({len(warnings)} warning, {len(infos)} info)")
+    print(
+        f"  Anomalies: {len(anomalies)} ({len(warnings)} warning, {len(infos)} info)")
 
     if anomalies:
         print(f"\n  Anomaly detail (also written to {ANOMALY_LOG_PATH}):")
         for a in anomalies:
             scope = f"[{a.card or '-'}{' / ' + a.unit if a.unit else ''}]"
             name = f" {a.filename}" if a.filename else ""
-            print(f"    {a.severity:7} {a.category:28} {scope}{name} — {a.detail}")
+            print(
+                f"    {a.severity:7} {a.category:28} {scope}{name} — {a.detail}")
 
     print("=" * 64)
 
@@ -661,11 +716,16 @@ def commit_unit_plan(plan: dict) -> list[Anomaly]:
     deployment_folder.mkdir(parents=True, exist_ok=True)
     plan["unit_folder"].mkdir(parents=True, exist_ok=True)
 
-    to_copy = plan["to_copy"] + [(f, plan["unit_folder"] / f.name) for f in plan.get("txt_files", [])
-                                  if not (plan["unit_folder"] / f.name).exists()]
+    txt_to_copy = [
+        (f, plan["unit_folder"] / f.name) for f in plan.get("txt_files", [])
+        if not (plan["unit_folder"] / f.name).exists()
+    ]
+    to_copy = plan["to_copy"] + txt_to_copy
 
-    for src, dest in tqdm(to_copy, desc=f"  Copying {plan['unit']} from {plan['card']}", unit="file"):
-        success, error = safe_copy_and_verify(src, dest, full_hash=FULL_HASH_VERIFICATION)
+    progress_label = f"  Copying {plan['unit']} from {plan['card']}"
+    for src, dest in tqdm(to_copy, desc=progress_label, unit="file"):
+        success, error = safe_copy_and_verify(
+            src, dest, full_hash=FULL_HASH_VERIFICATION)
         if not success:
             anomalies.append(Anomaly(
                 "WARNING", "copy_failed", error,
@@ -677,6 +737,7 @@ def commit_unit_plan(plan: dict) -> list[Anomaly]:
 
 
 def commit_all(unit_plans: list[dict]) -> list[Anomaly]:
+    """Commit every unit plan built during the scan phase, in order."""
     anomalies: list[Anomaly] = []
     for plan in unit_plans:
         anomalies.extend(commit_unit_plan(plan))
@@ -686,8 +747,11 @@ def commit_all(unit_plans: list[dict]) -> list[Anomaly]:
 # ── ENTRY POINT ─────────────────────────────────────────────────────────────────
 
 def main() -> None:
+    """Entry point: scan every connected card, show the dry-run summary,
+    then copy for real only if the user confirms."""
     if not DESTINATION_ROOT.exists():
-        print(f"❌ Destination root does not exist: {DESTINATION_ROOT.resolve()}")
+        print(
+            f"❌ Destination root does not exist: {DESTINATION_ROOT.resolve()}")
         print("   Please check your DESTINATION_ROOT setting and try again.")
         return
 
@@ -704,7 +768,8 @@ def main() -> None:
         print(f"   • {sd}")
 
     print("\n🔍 Scanning all cards (read-only preview - nothing will be written yet)...")
-    card_summaries, unit_plans, anomalies = scan_all_cards(sd_cards, DESTINATION_ROOT)
+    card_summaries, unit_plans, anomalies = scan_all_cards(
+        sd_cards, DESTINATION_ROOT)
 
     write_anomaly_log(anomalies)
     print_summary(card_summaries, anomalies)
@@ -722,7 +787,8 @@ def main() -> None:
     commit_anomalies = commit_all(unit_plans)
     if commit_anomalies:
         write_anomaly_log(commit_anomalies)
-        print(f"\n⚠️  {len(commit_anomalies)} file(s) failed to copy - see {ANOMALY_LOG_PATH}")
+        print(
+            f"\n⚠️  {len(commit_anomalies)} file(s) failed to copy - see {ANOMALY_LOG_PATH}")
 
     print("\n🎉 All SD cards processed!")
 
